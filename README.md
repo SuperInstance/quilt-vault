@@ -2,7 +2,7 @@
 
 > **Encrypted cells for Quilt. Privacy as a first-class primitive.**
 
-End-to-end encrypted cell storage. The server (if any) never sees the plaintext. Browser-native, real WebCrypto, zero dependencies.
+End-to-end encrypted cell storage. The server (if any) never sees the plaintext. Real WebCrypto, zero dependencies. The library runs on Node; the live demo below runs in the browser.
 
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-10%2F10-brightgreen)]()
@@ -15,29 +15,33 @@ End-to-end encrypted cell storage. The server (if any) never sees the plaintext.
 
 ## ⚡ See it in 30 seconds
 
-```typescript
-import { QuiltVault } from 'quilt-vault';
+It runs on Node (it imports `node:crypto`), and it is not on npm yet. Clone it,
+and save this as `demo.mjs` in the clone:
 
-const vault = new QuiltVault();
+```js
+import { Vault, generateKey } from './src/index.js';
 
-// Generate your keypair. ECDH P-256, native to the browser.
-const me = await vault.generateKey();
-const peer = await vault.generateKey();
+// Keypairs: ECDH P-256, from WebCrypto.
+const me = await generateKey();
+const alice = await generateKey();   // a person, a device, a server you trust
 
-// Add a peer (a person, a device, a server you trust).
-await vault.addPeer('alice', peer.publicKey);
+const vault = new Vault(me);
+vault.addViewer(alice);
 
-// Lock down a cell. The server only ever sees this:
+// Lock down a cell. The vault stores only ciphertext:
 await vault.set('budget.savings', { amount: 42000, currency: 'USD' }, {
-  viewers: ['alice'],
+  viewers: [alice.id],
 });
 
-// Decrypt with your private key.
-const plaintext = await vault.get('budget.savings');
+// Decrypt with a viewer's key.
+console.log(await vault.get('budget.savings', alice));
 // → { amount: 42000, currency: 'USD' }
+
+await vault.revoke('budget.savings', alice.id);
+// vault.get('budget.savings', alice) now throws "No access for this viewer"
 ```
 
-That's the whole primitive. Cell + viewers + encrypted-at-rest. Real WebCrypto. Real forward secrecy.
+That's the whole primitive. Cell + viewers + encrypted-at-rest. Real WebCrypto. No forward secrecy yet: the keys are long-lived (see the roadmap).
 
 ---
 
@@ -81,13 +85,13 @@ ECDH for key agreement, AES-GCM for encryption. Standard primitives, no magic, n
 
 ## 🎁 What's in the box
 
-- **ECDH P-256** key agreement (WebCrypto native)
+- **ECDH P-256** key agreement (WebCrypto)
 - **AES-GCM 256** authenticated encryption
 - **Per-cell ACLs** — different viewers per cell
 - **Encrypted-at-rest** — stored cipher only
 - **Encrypted-in-transit** — can be sent to a server as-is
-- **~3 KB** minified, **0 dependencies**
-- **Real browser-tested** — 10 tests, all pass
+- One file, **0 dependencies**
+- **10 tests on Node's WebCrypto**, all pass (not yet run in a browser)
 
 ---
 
@@ -95,7 +99,7 @@ ECDH for key agreement, AES-GCM for encryption. Standard primitives, no magic, n
 
 ```
    ┌──────────────────────────────────────────────────────────────┐
-   │                      QuiltVault                              │
+   │                        Vault                                 │
    │                                                              │
    │   ┌──────────────┐  ┌──────────────┐  ┌──────────────────┐    │
    │   │   Keyring     │  │   Cells      │  │   WebCrypto      │    │
@@ -145,42 +149,35 @@ npm install
 npm test
 ```
 
-10 tests, 0 failures. Real browser crypto, no mocks.
+10 tests, 0 failures. Real crypto, no mocks.
 
 ---
 
 ## 📚 API reference
 
 ```typescript
-class QuiltVault {
-  // Generate your keypair. Returns { publicKey, privateKey } (JWK).
-  generateKey(): Promise<{ publicKey: JsonWebKey; privateKey: JsonWebKey }>;
+generateKey(): Promise<Key>;   // { id, publicKey, privateKey, publicJwk }
 
-  // Set your identity.
-  setIdentity(me: { publicKey: JsonWebKey; privateKey: JsonWebKey }): void;
+class Vault {
+  constructor(owner: Key, viewers?: Key[]);
 
-  // Add a peer (public key only).
-  addPeer(name: string, publicKey: JsonWebKey): Promise<void>;
+  addViewer(viewer: Key): void;
 
-  // Remove a peer (revokes their access to all cells).
-  removePeer(name: string): void;
+  // Encrypt for the listed viewer ids (default: all known). The owner is always included.
+  set(cellId: string, value: any, opts?: { viewers?: string[] }): Promise<this>;
 
-  // Set a cell, encrypted for the listed viewers.
-  set(id: string, value: any, opts?: { viewers?: string[]; t?: number }): Promise<void>;
+  // Decrypt as a viewer. Throws if that viewer has no access.
+  get(cellId: string, viewer: Key): Promise<any>;
 
-  // Get a cell, decrypted.
-  get(id: string): Promise<any>;
+  grant(cellId: string, viewer: Key): Promise<void>;
+  revoke(cellId: string, viewerId: string): Promise<void>;   // re-encrypts
 
-  // List cell ids.
-  list(): string[];
-
-  // Get the opaque cipher for a cell (for storage or sync).
-  getCipher(id: string): { cipher: ArrayBuffer; nonce: ArrayBuffer; viewers: string[] };
-
-  // Restore from opaque storage.
-  setCipher(id: string, blob: { cipher: ArrayBuffer; nonce: ArrayBuffer; viewers: string[] }): Promise<void>;
+  getEnvelope(cellId: string): { ciphertext: string; iv: string; wrapped: object };
+  ids(): string[];
 }
 ```
+
+Revoking re-encrypts the cell. It cannot take back a copy the viewer already read or saved.
 
 ---
 
@@ -198,8 +195,8 @@ class QuiltVault {
 - Key loss (no key escrow, by design)
 
 **Trust assumptions:**
-- The WebCrypto implementation in your browser is correct
-- Your private key is not exfiltrated by JavaScript on the page
+- Node's WebCrypto implementation is correct
+- Your private key is not exfiltrated by other code in your process
 
 ---
 
